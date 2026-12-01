@@ -3,7 +3,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from app.db import 连接, 预置目录
-from app.modules import 孤儿过继撕裂, 进程信号收尸
+from app.modules import 孤儿过继撕裂, 进程信号收尸, 过继边券
 from app.seed import 现在
 
 api = APIRouter()
@@ -20,8 +20,6 @@ def 健康():
 
 @api.get("/总览")
 def 总览():
-    from app.modules import 过继边券 as _bf_23
-    _ = _bf_23.过继后再写放行(None, "")
     c = 连接()
     try:
         return 进程信号收尸.总览(c)
@@ -53,8 +51,6 @@ class 进程入(BaseModel):
 
 @api.post("/进程树")
 def 写进程(body: 进程入):
-    from app.modules import 过继边券 as _bf_23
-    _ = _bf_23.过继后再写放行(None, "")
     c = 连接()
     try:
         return 进程信号收尸.登记进程(c, body.进程号, body.名, body.父进程号)
@@ -79,8 +75,6 @@ class 信号入(BaseModel):
 
 @api.post("/信号廊/投递")
 def 投递(body: 信号入):
-    from app.modules import 过继边券 as _bf_23
-    _ = _bf_23.过继后再写放行(None, "")
     c = 连接()
     try:
         return 进程信号收尸.投递信号(c, body.目标进程号, body.信号名)
@@ -131,6 +125,8 @@ def 标记退出(body: 退出入):
         return 进程信号收尸.标记退出(c, body.进程号, body.退出码)
     except 进程信号收尸.收尸异常 as e:
         raise HTTPException(409, str(e)) from e
+    except 过继边券.边券异常 as e:
+        raise HTTPException(409, f"{e.错误码}: {e.说明}") from e
     finally:
         c.close()
 
@@ -228,15 +224,19 @@ class 父退出入(BaseModel):
     进程号: str
     退出码: int = 0
     新父: str = "1"
+    故障注入: str | None = None
 
 
 @api.post("/orphan/exit")
 def 孤儿父退出(body: 父退出入):
     c = 连接()
     try:
-        return 孤儿过继撕裂.父退出(c, body.进程号, body.退出码, body.新父)
-    except 孤儿过继撕裂.过继异常 as e:
-        raise HTTPException(409, str(e)) from e
+        return 孤儿过继撕裂.父退出(
+            c, body.进程号, body.退出码, body.新父, 故障注入=body.故障注入
+        )
+    except (孤儿过继撕裂.过继异常, 过继边券.边券异常) as e:
+        码 = getattr(e, "错误码", 孤儿过继撕裂.错误码)
+        raise HTTPException(409, f"{码}: {getattr(e, '说明', str(e))}") from e
     finally:
         c.close()
 
@@ -244,15 +244,19 @@ def 孤儿父退出(body: 父退出入):
 class 改挂入(BaseModel):
     child_pid: str
     新父: str = "1"
+    故障注入: str | None = None
 
 
 @api.post("/orphan/relink")
 def 孤儿改挂(body: 改挂入):
     c = 连接()
     try:
-        return 孤儿过继撕裂.抢占改挂(c, body.child_pid, body.新父)
-    except 孤儿过继撕裂.过继异常 as e:
-        raise HTTPException(409, str(e)) from e
+        return 孤儿过继撕裂.抢占改挂(
+            c, body.child_pid, body.新父, 故障注入=body.故障注入
+        )
+    except (孤儿过继撕裂.过继异常, 过继边券.边券异常) as e:
+        码 = getattr(e, "错误码", 孤儿过继撕裂.错误码)
+        raise HTTPException(409, f"{码}: {getattr(e, '说明', str(e))}") from e
     finally:
         c.close()
 
@@ -316,11 +320,56 @@ def 巡检核证_23(payload: dict | None = None):
     return _bf_mod_23.巡检包(payload or {})
 
 
-def _bf_touch_23(conn=None, 键: str = ""):
-    from app.modules import 过继边券 as _m
-    _ = _m.过继后再写放行(conn, 键)
-    _ = _m.登记证明(conn)
-    return _m.巡检包({"touched": True})
+class 父号编辑入(BaseModel):
+    进程号: str
+    父进程号: str
+
+
+@api.post("/进程树/父号编辑")
+def 父号列整拒(body: 父号编辑入):
+    """进程树父号列只读：编辑框提交事件直接丢弃并记过继边券空，父号字段一笔不动。"""
+    conn = 连接()
+    try:
+        before = conn.execute(
+            "SELECT 父进程号 FROM 进程树 WHERE 进程号=?", (body.进程号,)
+        ).fetchone()
+        快照 = before["父进程号"] if before is not None else ""
+        _bf_mod_23.记拒账(
+            conn,
+            子号=body.进程号,
+            请求父号=body.父进程号,
+            写口="进程树父号编辑框",
+            说明="进程树父号列只读，编辑框提交整拒；改父号只许走过继边券同票口",
+        )
+        after = conn.execute(
+            "SELECT 父进程号 FROM 进程树 WHERE 进程号=?", (body.进程号,)
+        ).fetchone()
+        现父 = after["父进程号"] if after is not None else ""
+        return {
+            "ok": False,
+            "整拒": True,
+            "错误码": _bf_mod_23.错误码,
+            "页角": _bf_mod_23.错误文案,
+            "进程号": body.进程号,
+            "父号未漂": 快照 == 现父,
+            "当前父号": 现父,
+        }
+    finally:
+        conn.close()
+
+
+@api.get("/核证/过继边券/拒账")
+def 边券拒账():
+    conn = 连接()
+    try:
+        return [
+            行(r)
+            for r in conn.execute(
+                "SELECT * FROM 过继边券拒账 ORDER BY 编号 DESC LIMIT 50"
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
 
 
 def _alias_payload_23(payload: dict) -> dict:

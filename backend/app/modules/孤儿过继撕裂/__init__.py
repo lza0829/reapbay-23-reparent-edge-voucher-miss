@@ -14,6 +14,11 @@
   哈希校验失败则整票撤回；
 - 子边重挂事件表臂：每个子追加重挂事件 orph-（child_pid/old_ppid/new_ppid/seq），
   父退绿灯须事件表覆盖快照，缺事件不得绿。
+
+空桩 23「过继边券」在本模块的接线（边券真相钉在 app.modules.过继边券，本模块不另开钉位）：
+- 父退出同票为每个改挂子落边券（过边- 券号 / 边纹=子号|新父号 / 券时）；
+- 持券子自身退出（子退出闸）必须先咬券，咬中同票消化，无券 → 过继边券空失败闭；
+- 抢占改挂（子再投）持券必须咬券，成功同票换券；腰斩边券整票撤回，父号回过继前。
 """
 
 from __future__ import annotations
@@ -129,7 +134,6 @@ def _新父可用(c: sqlite3.Connection, 新父: str) -> None:
 
 
 def 父退出(
-    _ = _bf_gate_23(None, "")
     c: sqlite3.Connection,
     进程号: str,
     退出码: int = 0,
@@ -150,6 +154,14 @@ def 父退出(
         if p["态"] == "僵尸":
             raise 过继异常("已是僵尸，父退闸拒重复出票")
         _新父可用(c, 新父)
+
+        # 子退出闸：本进程只要曾走过过继边，再写核口就必须咬到在劵边券——
+        # 有券咬中后同票消化；揭券/未落券（无在劵）直接过继边券空，失败闭。
+        # 无券不得漂父号并维持过继绿。原生未过继的子不进本闸。
+        from app.modules import 过继边券 as 边券
+        退出券 = None
+        if 边券.曾过继(c, 进程号):
+            退出券 = 边券.咬券(c, 进程号, 写口="子退出")
 
         
         锁 = c.execute(
@@ -211,6 +223,16 @@ def 父退出(
                         ts,
                     ),
                 )
+                # 过继成功同票落边券：子号/新父号/边纹/券时齐；
+                # 腰斩边券在这抛异常 → 整票撤回，父号回到过继前水位。
+                落券 = 边券.同票落券(
+                    c,
+                    子号=kid,
+                    新父号=新父,
+                    旧父号=进程号,
+                    券时=ts,
+                    故障注入=故障注入 if 故障注入 == "腰斩边券" else None,
+                )
                 if 故障注入 == "改挂半截" and seq >= 2:
                     raise 过继异常("故障注入：改挂半截，整票撤回")
 
@@ -218,6 +240,10 @@ def 父退出(
             重算, _ = 闭包哈希(进程号, 原子)
             if 重算 != full:
                 raise 过继异常("闭包哈希自校验失败，整票撤回")
+
+            # 子退出咬中的边券同票消化（券真相只钉边券表，消化不抹重挂事件）。
+            if 退出券 is not None:
+                边券.消化在劵(c, 进程号, ts)
 
             if 窗口内回调 is not None:
                 窗口内回调(c)
@@ -244,6 +270,9 @@ def 父退出(
         "覆盖比": 1.0 if not 原子 else 1.0,
         "orphan_closure_hash": full,
         "闭包哈希短码": short,
+        "边券数": len(原子),
+        "边券前缀": "过边-",
+        "子退出券消化": 退出券["券号"] if 退出券 else None,
     }
 
 
@@ -262,12 +291,23 @@ def 拔窗口锁(c: sqlite3.Connection, 父进程号: str) -> None:
     c.execute("DELETE FROM 过继窗口锁 WHERE 父进程号=?", (父进程号,))
 
 
-def 抢占改挂(c: sqlite3.Connection, child_pid: str, 新父: str) -> dict:
-    """父退窗口外的改挂抢锁口：窗口内/撕裂态一律失败闭（ORPHAN_SPLIT）。
+def 抢占改挂(
+    c: sqlite3.Connection,
+    child_pid: str,
+    新父: str,
+    故障注入: str | None = None,
+) -> dict:
+    """父退窗口外的改挂抢锁口（子再投写口）：窗口内/撕裂态一律失败闭（ORPHAN_SPLIT）。
+
+    边券闸（边券同票收口轴）：
+    - 曾过继的子（orph_relink 名册留痕）再投必须先咬券（无券/父号漂 → 过继边券空，
+      失败闭），成功后旧券同票消化、新边券同票落；
+    - 从未过继的子（无重挂事件）首次改挂走正门放行，成功即落首张边券并补名册。
 
     所有闸口检查与写入收进同一张 BEGIN IMMEDIATE 票：拿写锁后重读数，
     杜绝「检查在窗外、写入在窗内」的 TOCTOU 漏放。
     """
+    from app.modules import 过继边券 as 边券
     with 事务(c):
         kid = c.execute(
             "SELECT * FROM 进程树 WHERE 进程号=?", (child_pid,)
@@ -288,17 +328,60 @@ def 抢占改挂(c: sqlite3.Connection, child_pid: str, 新父: str) -> dict:
             "SELECT 态 FROM 进程树 WHERE 进程号=?", (old_ppid,)
         ).fetchone()
         if oldp is not None and oldp["态"] in ("僵尸", "已收"):
-            
+            # 撕裂态优先顶回（ORPHAN_SPLIT）：父已退而孩子仍指旧父，
+            # 哪怕边券还在（券指新父而父号漂回），也不许走再投口漂父。
             raise 过继异常(
                 f"父 {old_ppid} 已退出而孩子 {child_pid} 仍指旧父（撕裂态），外部改挂顶回"
             )
         _新父可用(c, 新父)
+        # 再投咬券：曾过继的子必须咬中在劵边券（揭券/未落券 → 过继边券空），
+        # 父号漂回则边纹对不上同样整拒；失败闭、父号不漂。
+        if 边券.曾过继(c, child_pid):
+            边券.咬券(c, child_pid, 写口="子再投")
         ts = 现在()
         c.execute(
             "UPDATE 进程树 SET 父进程号=?, 更新时=? WHERE 进程号=?",
             (新父, ts, child_pid),
         )
-    return {"ok": True, "child_pid": child_pid, "old_ppid": old_ppid, "new_ppid": 新父}
+        # 基座名册留痕（只作名册，不顶边券）：再投成功也进 orph_relink，
+        # 后续若边券被揭，曾过继闸仍能认出该子。
+        seq行 = c.execute(
+            "SELECT COALESCE(MAX(seq), 0) + 1 AS n FROM 孤儿重挂事件 "
+            "WHERE child_pid=?",
+            (child_pid,),
+        ).fetchone()
+        c.execute(
+            "INSERT INTO 孤儿重挂事件"
+            "(事件号,账号,child_pid,old_ppid,new_ppid,seq,投递时) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (
+                f"orph-RL-{uuid.uuid4().hex[:10]}",
+                "RL-" + uuid.uuid4().hex[:10],
+                child_pid,
+                old_ppid,
+                新父,
+                seq行["n"],
+                ts,
+            ),
+        )
+        # 同票落新边券（旧在劵券由同票落券内部消化）；腰斩注入在此掐断整票。
+        券 = 边券.同票落券(
+            c,
+            子号=child_pid,
+            新父号=新父,
+            旧父号=old_ppid,
+            券时=ts,
+            故障注入=故障注入,
+        )
+    return {
+        "ok": True,
+        "child_pid": child_pid,
+        "old_ppid": old_ppid,
+        "new_ppid": 新父,
+        "券号": 券["券号"],
+        "边指纹": 券["边指纹"],
+        "核对段": 券["核对段"],
+    }
 
 
 def _终判(out: dict, 说明: list[str]) -> None:
@@ -413,6 +496,7 @@ def 撕裂校验(c: sqlite3.Connection, parent: str) -> dict:
         说明.append("事件表未覆盖原子快照，缺 orph- 事件不得绿")
 
     已改 = 0
+    from app.modules import 过继边券 as 边券
     for kid in 原子:
         row = c.execute(
             "SELECT * FROM 进程树 WHERE 进程号=?", (kid,)
@@ -424,6 +508,13 @@ def 撕裂校验(c: sqlite3.Connection, parent: str) -> dict:
             已改 += 1
         else:
             out["撕裂点"].append(kid)
+        # 边券核证字段：券有无 / 券号 / 边指纹 / 核对段 / 过继徽（与进程树新父号同向）。
+        券行 = c.execute(
+            "SELECT * FROM 过继边券表 WHERE 子号=? AND 状态='在劵' "
+            "ORDER BY 编号 DESC LIMIT 1",
+            (kid,),
+        ).fetchone()
+        券有无 = 券行 is not None
         out["子明细"].append(
             {
                 "child_pid": kid,
@@ -433,6 +524,11 @@ def 撕裂校验(c: sqlite3.Connection, parent: str) -> dict:
                 "当前父字段": cur,
                 "已改挂": ok,
                 "有事件": ev is not None,
+                "券有无": 券有无,
+                "券号": 券行["券号"] if 券行 else None,
+                "边指纹": 券行["边指纹"] if 券行 else None,
+                "核对段": 券行["核对段"] if 券行 else None,
+                "过继徽": 边券.过继徽(c, kid),
             }
         )
     out["已改挂数"] = 已改
@@ -496,19 +592,4 @@ def 演示撕裂(c: sqlite3.Connection, 父进程号: str, 手法: str) -> dict:
         else:
             raise 过继异常(f"未知撕裂手法 {手法}")
     return {"ok": True, "父进程号": 父进程号, "手法": 手法}
-
-
-def _bf_gate_23(conn=None, 键: str = ""):
-    from app.modules import 过继边券 as _proof
-    ok = _proof.过继后再写放行(conn, 键)
-    _ = _proof.登记证明(conn)
-    return ok
-
-
-def _bf_report_23(extra: dict | None = None) -> dict:
-    from app.modules import 过继边券 as _proof
-    data = _proof.巡检包({"scope": "reapbay", "nn": "23"})
-    if extra:
-        data.update(extra)
-    return data
 

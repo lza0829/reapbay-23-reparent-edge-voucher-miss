@@ -12,6 +12,7 @@ from pathlib import Path
 
 
 def 连接() -> sqlite3.Connection:
+    # 动态读模块属性：测试可重绑 库路径 换库，默认参数会在 import 时固化旧路径。
     数据目录.mkdir(parents=True, exist_ok=True)
     c = sqlite3.connect(库路径, timeout=5.0)
     c.row_factory = sqlite3.Row

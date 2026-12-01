@@ -180,7 +180,22 @@ def 校验收尸(c: sqlite3.Connection, 进程号: str | None = None) -> dict:
         p = c.execute("SELECT 态 FROM 进程树 WHERE 进程号=?", (q["僵尸进程号"],)).fetchone()
         if p is None or p["态"] != "僵尸":
             多队.append(q["僵尸进程号"])
-    valid = len(幽灵) == 0 and len(多队) == 0
+    # 过继边券一起验：仍在跑的过继子必须有在劵边券且边纹与当前父子边一致，
+    # 无券 / 父号漂回 → 过继边券空，收尸验 valid 一并灭。
+    边券缺口 = []
+    try:
+        from app.modules import 过继边券
+
+        for r in c.execute(
+            "SELECT DISTINCT child_pid FROM 孤儿重挂事件 ORDER BY child_pid"
+        ).fetchall():
+            kid = r["child_pid"]
+            k = c.execute("SELECT 态 FROM 进程树 WHERE 进程号=?", (kid,)).fetchone()
+            if k is not None and k["态"] == "运行" and not 过继边券.过继徽(c, kid):
+                边券缺口.append(kid)
+    except Exception:
+        pass
+    valid = len(幽灵) == 0 and len(多队) == 0 and len(边券缺口) == 0
     out = {
         "valid": valid,
         "口径": 口径名,
@@ -188,6 +203,8 @@ def 校验收尸(c: sqlite3.Connection, 进程号: str | None = None) -> dict:
         "待收数": len(待收),
         "幽灵僵尸无队": 幽灵,
         "队列无对应僵尸": 多队,
+        "过继边券缺口": 边券缺口,
+        "过继边券错码": "REPARENT_EDGE_VOUCHER_EMPTY" if 边券缺口 else None,
     }
     if 进程号:
         out["焦点"] = dict(
@@ -210,14 +227,25 @@ def 总览(c: sqlite3.Connection) -> dict:
 
 def 演示复位(c: sqlite3.Connection) -> dict:
     from app.seed import STUBS, 建表
-    from app.modules import 孤儿过继撕裂
+    from app.modules import 孤儿过继撕裂, 过继边券
 
     c.executescript(建表)
     初始化(c)
     孤儿过继撕裂.初始化(c)
+    过继边券.初始化(c)
     if c.in_transaction:
         c.commit()
-    for t in ("收尸账", "收割队列", "退出账", "信号廊", "孤儿重挂事件", "孤儿快照", "过继窗口锁"):
+    for t in (
+        "收尸账",
+        "收割队列",
+        "退出账",
+        "信号廊",
+        "孤儿重挂事件",
+        "孤儿快照",
+        "过继窗口锁",
+        "过继边券表",
+        "过继边券拒账",
+    ):
         c.execute(f"DELETE FROM {t}")
     c.execute("DELETE FROM 进程树 WHERE 进程号 != '1'")
     c.execute(

@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 
 from app.db import 连接
-from app.modules import 孤儿过继撕裂, 进程信号收尸
+from app.modules import 孤儿过继撕裂, 进程信号收尸, 过继边券
 
 STUBS = [
     "信号掩码继承",
@@ -27,9 +27,26 @@ STUBS = [
 建表 = """
 CREATE TABLE IF NOT EXISTS 过继边券表 (
   编号 INTEGER PRIMARY KEY AUTOINCREMENT,
-  子号 TEXT, 新父号 TEXT, 边指纹 TEXT, 券号 TEXT, 状态 TEXT,
+  券号 TEXT NOT NULL DEFAULT '',
+  子号 TEXT NOT NULL DEFAULT '',
+  新父号 TEXT NOT NULL DEFAULT '',
+  边指纹 TEXT NOT NULL DEFAULT '',
+  核对段 TEXT NOT NULL DEFAULT '',
+  旧父号 TEXT NOT NULL DEFAULT '',
+  状态 TEXT NOT NULL DEFAULT '在劵',
   时刻 TEXT NOT NULL DEFAULT '',
+  券时 TEXT NOT NULL DEFAULT '',
+  消化时 TEXT NOT NULL DEFAULT '',
   载荷 TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS 过继边券拒账 (
+  编号 INTEGER PRIMARY KEY AUTOINCREMENT,
+  子号 TEXT NOT NULL DEFAULT '',
+  请求父号 TEXT NOT NULL DEFAULT '',
+  写口 TEXT NOT NULL DEFAULT '',
+  码 TEXT NOT NULL DEFAULT '',
+  说明 TEXT NOT NULL DEFAULT '',
+  时刻 TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS 进程树 (
@@ -79,6 +96,7 @@ def 初始化库() -> None:
     c.executescript(建表)
     进程信号收尸.初始化(c)
     孤儿过继撕裂.初始化(c)
+    过继边券.初始化(c)
     for 名 in STUBS:
         c.execute("INSERT OR IGNORE INTO 空桩(名,状态) VALUES(?, '空桩')", (名,))
     c.execute(

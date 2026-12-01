@@ -9,6 +9,9 @@ const 手法 = [
   ["砍半", "把一半孩子拨回旧父"],
 ];
 
+// 空桩 23 边券故障：腰斩边券 = 边券已写未提交掐断，整票撤回、父号回过继前。
+const 边券手法 = [["腰斩边券", "边券已写未提交掐断，整票撤回"]];
+
 export default function 过继页() {
   const [parent, setParent] = useState("pP");
   const [v, setV] = useState(null);
@@ -80,10 +83,20 @@ export default function 过继页() {
           核证 /orphan/tear
         </button>
         <button className="次" onClick={() => 跑("/orphan/exit", { 进程号: parent, 退出码: 0 })}>
-          父退出（同票改挂）
+          父退出（同票改挂+落边券）
         </button>
         {手法.map(([m, t]) => (
           <button key={m} className="次" title={t} onClick={() => 跑("/orphan/tear", { 父进程号: parent, 手法: m })}>
+            {m}
+          </button>
+        ))}
+        {边券手法.map(([m, t]) => (
+          <button
+            key={m}
+            className="次"
+            title={t}
+            onClick={() => 跑("/orphan/exit", { 进程号: parent, 退出码: 0, 故障注入: m })}
+          >
             {m}
           </button>
         ))}
@@ -135,6 +148,21 @@ export default function 过继页() {
             className: (r) => (r.已改挂 ? "通" : "拒"),
           },
           { key: "有事件", title: "有 orph- 事件", render: (r) => (r.有事件 ? "是" : "缺") },
+          {
+            key: "券有无",
+            title: "边券有无",
+            render: (r) => (r.券有无 ? "有" : "无（过继边券空）"),
+            className: (r) => (r.券有无 ? "通" : "拒"),
+          },
+          { key: "券号", title: "券号（过边-）", render: (r) => r.券号 || "—" },
+          { key: "边指纹", title: "边指纹（边纹）", render: (r) => r.边指纹 || "缺" },
+          { key: "核对段", title: "核对段", render: (r) => r.核对段 || "—" },
+          {
+            key: "过继徽",
+            title: "过继徽",
+            render: (r) => (r.过继徽 ? "绿" : "灭"),
+            className: (r) => (r.过继徽 ? "通" : "拒"),
+          },
         ]}
         rows={v?.子明细 || []}
         empty="无子（orphan_none 口径：直接过，覆盖比 1.0）"
@@ -155,15 +183,19 @@ export default function 过继页() {
         empty="无事件"
       />
 
-      <h2 className="节题">进程树（父字段视图）</h2>
+      <h2 className="节题">进程树（父字段视图 · 只读）</h2>
       <Table
         columns={[
           { key: "进程号", title: "进程号" },
-          { key: "父进程号", title: "父进程号", render: (r) => r.父进程号 || "—" },
+          { key: "父进程号", title: "父进程号（只读）", render: (r) => r.父进程号 || "—" },
           { key: "态", title: "态", className: (r) => (r.态 === "僵尸" ? "僵" : r.态 === "已收" ? "收" : "跑") },
         ]}
         rows={树}
       />
+      <p className="述" style={{ fontSize: "0.8rem", marginTop: "0.5rem" }}>
+        旧父时间线（只读旁注，不得写入边纹原料）：父退出后旧父入收割队列、态转僵尸，
+        子边纹只取「子号|新父号」，旧父号仅作旁注与边券「旧父号」留痕。
+      </p>
 
       <h2 className="节题">退出账（含 orphan_closure_hash 短码）</h2>
       <Table
